@@ -3,6 +3,9 @@
    - Primera vez / una vez cada FULL_EVERY_H horas: lectura completa de la coleccion (sustituye todo, tambien limpia borrados).
    - El resto de ejecuciones: solo lo nuevo (campo de fecha >= ultima - MARGIN_H) y se fusiona por id. Las marcas que se suben tarde
      (dispositivo sin red) y llevan fecha vieja entran por el margen o por la lectura completa diaria.
+   - 21-dic-2026 (cuota agotada el 18-dic): la lectura completa diaria eran ~7.300 lecturas. Ahora en cada pasada se pide a Firestore el NUMERO de marcas
+     (1 lectura por cada 1000): si coincide con lo que hay, no se relee nada. Si no coincide (marcas subidas tarde o borradas) se miran primero los ultimos
+     TAIL_LATE_D dias y, si sigue sin cuadrar, se lee entera solo esa coleccion (como mucho una vez cada FULL_EVERY_H). Repaso completo cada FULL_MAX_D dias.
    Lectura SIN autenticacion por REST (las reglas de Firestore ya permiten leer; asi no hace falta ninguna clave).
    Uso: node generate.js            (escribe en ./data)
         node generate.js --full     (fuerza lectura completa)
@@ -10,6 +13,7 @@
 const fs=require('fs'), path=require('path');
 const PROJECT='rds-reaction-test';
 const BASE='https://firestore.googleapis.com/v1/projects/'+PROJECT+'/databases/(default)/documents';
+const FULL_MAX_D=14, TAIL_LATE_D=3;
 const FULL_EVERY_H=20, MARGIN_H=2;   // margen 2 h: cada pasada relee solo lo de las ultimas 2 h; las marcas subidas mas tarde entran en la lectura completa diaria
 const TENIS_MASK=['avgRT','avgPrec','count','date','disc','hits','index','matchMode','mode','name','penaliza','readOk','readTotal','setScores','setsMe','setsRival','trials','won'];
 /* tsf = campo de fecha numerico por el que se pide lo nuevo (igual que mkInc de SuiteRDS) */
@@ -99,6 +103,12 @@ async function tailRead(c, since){
   const out=[]; (j||[]).forEach(x=>{ if(x.document){ out.push(conv(x.document)); } }); reads+=out.length||1;
   return out;
 }
+async function countAll(c){   // numero de marcas en Firestore; null si no se puede saber
+  try{
+    const j=await http(BASE+':runAggregationQuery', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ structuredAggregationQuery:{ structuredQuery:{ from:[{collectionId:c.name}] }, aggregations:[{ alias:'n', count:{} }] } }) });
+    const n=Number(j[0].result.aggregateFields.n.integerValue); if(!(n>=0)) return null; reads+=Math.max(1,Math.ceil(n/1000)); return n;
+  }catch(e){ if(/429/.test(String(e.message))) throw e; return null; }
+}
 function maxTs(docs, tsf){
   let m=0; const lim=Date.now()+36e5;
   docs.forEach(d=>{ const t=d[tsf]; if(typeof t==='number' && t>m && t<=lim) m=t; });
@@ -113,13 +123,22 @@ async function run(c){
     if(!FORCE_FULL && now-last<FULL_EVERY_H*36e5) return;
     state.probeAt[c.name]=now; stateDirty=true;
   }
-  const needFull=FORCE_FULL || !cur || !cur.fullAt || now-cur.fullAt>FULL_EVERY_H*36e5;
+  const old=!cur || !cur.fullAt || now-cur.fullAt>FULL_EVERY_H*36e5;
+  let needFull=FORCE_FULL || !cur || !cur.fullAt || now-cur.fullAt>FULL_MAX_D*864e5;
   let byId={}, fullAt=cur&&cur.fullAt||0, mode;
+  if(!needFull){
+    const add=ds=>ds.forEach(d=>{ byId[d.id]=d; }), size=()=>Object.keys(byId).length;
+    cur.docs.forEach(d=>{ byId[d.id]=canon(d); }); mode='nuevas';
+    add(await tailRead(c, (cur.maxTs||0)-MARGIN_H*36e5));
+    const n=await countAll(c);
+    if(n===null) needFull=old;   // sin recuento: como antes
+    else if(n!==size()){
+      if(n>size()){ add(await tailRead(c, now-TAIL_LATE_D*864e5)); mode='nuevas+tardias'; }
+      if(n!==size() && old) needFull=true;
+    }
+  }
   if(needFull){
-    (await fullRead(c)).forEach(d=>{ byId[d.id]=d; }); fullAt=now; mode='completa';
-  }else{
-    cur.docs.forEach(d=>{ byId[d.id]=canon(d); });
-    (await tailRead(c, (cur.maxTs||0)-MARGIN_H*36e5)).forEach(d=>{ byId[d.id]=d; }); mode='nuevas';
+    byId={}; (await fullRead(c)).forEach(d=>{ byId[d.id]=d; }); fullAt=now; mode='completa';
   }
   const docs=Object.keys(byId).sort().map(k=>byId[k]);
   if(c.probe && !cur && docs.length===0){ return; }   // vacia: sin archivo (el cliente cae a Firestore, 1 lectura)
