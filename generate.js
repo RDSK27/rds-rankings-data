@@ -22,6 +22,8 @@ const COLS=[
   { name:'scores_900coordination', tsf:'ts', probe:true },   // app nueva (2026-10-20): sin archivo hasta que tenga marcas
   { name:'scores_memorytouch', tsf:'ts', probe:true },   // app nueva (2026-10-29): sin archivo hasta que tenga marcas
   { name:'scores_timesense', tsf:'ts', probe:true },   // app nueva (2026-12-17, Time Sense): sin archivo hasta que tenga marcas
+  { name:'scores_levelcircles', tsf:'ts', probe:true },   // app nueva (Level Circles): sin archivo hasta que tenga marcas
+  { name:'scores_levelchrono', tsf:'ts', probe:true },   // app nueva (Level Chrono): sin archivo hasta que tenga marcas
   { name:'scores_memorytest', tsf:'ts', probe:true },   // app nueva (2026-12-17, Memory Test): sin archivo hasta que tenga marcas
   { name:'scores_circuit', tsf:'ts' },
   { name:'scores_gimnasia', tsf:'ts' },
